@@ -254,6 +254,33 @@ const BOT_PROFILES = [
   { name: 'Sardor', avatar: '🐺', ornament: '🔥' },
 ];
 
+const TYPING_PHRASES = [
+  'Yangi yil barchamizga baxt va omad olib kelsin',
+  'Do\'stlar bilan birga o\'ynash har doim qiziqarli',
+  'Toshkentdan Namangangacha yo\'l juda go\'zal',
+  'Osh va issiq non o\'zbek dasturxonining bezagi',
+  'Bugun eng tez yozgan ishtirokchi g\'olib bo\'ladi',
+  'Qish faslida oppoq qor yog\'ishi juda chiroyli',
+  'Katta maqsadlar kichik qadamlardan boshlanadi',
+  'Video zvonokda do\'stlar bilan suhbat eng zo\'r dam',
+  'Shaxmat va mantiqiy o\'yinlar aqlni charxlaydi',
+  'Har bir kun yangi imkoniyat va quvonch beradi',
+];
+
+const BOMB_PREFIXES = [
+  { prefix: 'SA', hint: 'Masalan: Salom, Samolyot, Samarqand' },
+  { prefix: 'TO', hint: 'Masalan: Toshkent, Tog\', To\'p' },
+  { prefix: 'MA', hint: 'Masalan: Maktab, Mashina, Manti' },
+  { prefix: 'QO', hint: 'Masalan: Qor, Qorbobo, Qovun' },
+  { prefix: 'BA', hint: 'Masalan: Bahor, Baliq, Bayroq' },
+  { prefix: 'CH', hint: 'Masalan: Choy, Choynak, Chiroq' },
+  { prefix: 'BO', hint: 'Masalan: Bozor, Bog\', Bola' },
+  { prefix: 'DA', hint: 'Masalan: Daryo, Daftar, Davra' },
+  { prefix: 'KU', hint: 'Masalan: Kuz, Kulgi, Kuchuk' },
+  { prefix: 'OL', hint: 'Masalan: Olma, Oltin, Olov' },
+];
+
+
 
 
 const DATA_DIR = path.join(__dirname, 'data');
@@ -849,8 +876,8 @@ function revealTriviaRound(room) {
   }, 4000);
 }
 
-// 3. DRAW & GUESS (Chiz va Top)
-function startDrawGame(room, drawerId) {
+// 3. DRAW & GUESS (Chiz va Top — 3 rounds + Finale Podium!)
+function startDrawGame(room, drawerId, roundNum = 1) {
   clearRoomTimers(room);
   const realPlayers = Array.from(room.players.values()).filter((p) => !p.isBot);
   const chosenDrawer =
@@ -862,22 +889,22 @@ function startDrawGame(room, drawerId) {
   const picked = pickRandom(DRAW_WORDS, 1)[0];
   room.activeGame = 'draw';
   room.gameState = {
+    round: roundNum,
+    totalRounds: 3,
     drawerId: chosenDrawer.id,
     drawerName: chosenDrawer.name,
     word: picked.word,
     hint: picked.hint,
-    phase: 'drawing', // drawing -> reveal
+    phase: 'drawing', // drawing -> reveal -> finished
     guessedIds: [],
     strokes: [],
-    endsAt: Date.now() + 75000,
+    endsAt: Date.now() + 70000,
   };
 
-  addSystemMessage(room, `🎨 Chiz va Top! ${chosenDrawer.name} rasm chizmoqda...`);
+  addSystemMessage(room, `🎨 Chiz va Top (${roundNum}/3)! ${chosenDrawer.name} rasm chizmoqda...`);
   broadcastRoom(room);
-  // Send secret word privately to drawer
   io.to(chosenDrawer.id).emit('draw:secret-word', { word: picked.word, hint: picked.hint });
 
-  // Bot guesses occasionally after 25-50s
   for (const p of room.players.values()) {
     if (p.isBot && p.id !== chosenDrawer.id) {
       scheduleRoomTimer(room, () => {
@@ -885,7 +912,7 @@ function startDrawGame(room, drawerId) {
         const guesses = ['Archa?', 'Quyosh?', 'Choynak?', 'Mushuk?', picked.word];
         const text = Math.random() < 0.35 ? picked.word : guesses[Math.floor(Math.random() * (guesses.length - 1))];
         handleDrawGuess(room, p, text);
-      }, 22000 + Math.random() * 28000);
+      }, 20000 + Math.random() * 25000);
     }
   }
 
@@ -893,7 +920,7 @@ function startDrawGame(room, drawerId) {
     if (room.activeGame === 'draw' && room.gameState?.phase === 'drawing') {
       endDrawRound(room);
     }
-  }, 75000);
+  }, 70000);
 }
 
 function handleDrawGuess(room, player, rawText) {
@@ -1106,21 +1133,483 @@ function finishReflexRound(room) {
   }, 3200);
 }
 
-// 6. TRUTH OR DARE WHEEL (Haqiqat yoki Harakat)
+// 6. TRUTH OR DARE WHEEL (Haqiqat yoki Harakat — 5 spins + Finale Podium)
 function startTruthDare(room) {
   clearRoomTimers(room);
   room.activeGame = 'truth-dare';
   room.gameState = {
+    phase: 'playing', // playing | finished
     spinning: false,
     selectedPlayerId: null,
     selectedPlayerName: null,
     selectedPlayerAvatar: null,
-    mode: null, // 'truth' | 'dare'
+    mode: null,
     prompt: null,
     spinCount: 0,
+    totalSpins: 5,
   };
-  addSystemMessage(room, '🎡 Haqiqat yoki Harakat g\'ildiragi ochildi! Aylantiring!');
+  addSystemMessage(room, '🎡 Haqiqat yoki Harakat g\'ildiragi ochildi! 5 raund!');
   broadcastRoom(room);
+}
+
+// 7. X-O DUEL (Tic-Tac-Toe 3-round series + Finale Podium)
+const XO_LINES = [
+  [0, 1, 2], [3, 4, 5], [6, 7, 8],
+  [0, 3, 6], [1, 4, 7], [2, 5, 8],
+  [0, 4, 8], [2, 4, 6],
+];
+
+function checkXOWinner(board) {
+  for (const [a, b, c] of XO_LINES) {
+    if (board[a] && board[a] === board[b] && board[a] === board[c]) {
+      return { winner: board[a], line: [a, b, c] };
+    }
+  }
+  if (board.every(Boolean)) return { winner: 'DRAW', line: [] };
+  return null;
+}
+
+function startXOGame(room) {
+  clearRoomTimers(room);
+  const all = Array.from(room.players.values());
+  if (!all.length) return;
+  const pX = all[0];
+  let pO = all[1];
+  if (!pO) {
+    // Auto-add a Bot opponent if playing solo!
+    const botId = 'bot_madina';
+    pO = {
+      id: botId,
+      name: 'Madina (Bot)',
+      avatar: '🦊',
+      score: 0,
+      isBot: true,
+      inCall: true,
+      camOn: false,
+      micOn: true,
+    };
+    room.players.set(botId, pO);
+  }
+  room.activeGame = 'xo';
+  room.gameState = {
+    round: 1,
+    totalRounds: 3,
+    phase: 'playing', // playing | round-result | finished
+    board: Array(9).fill(null),
+    turn: 'X',
+    playerX: { id: pX.id, name: pX.name, avatar: pX.avatar, isBot: pX.isBot },
+    playerO: { id: pO.id, name: pO.name, avatar: pO.avatar, isBot: pO.isBot },
+    wins: { X: 0, O: 0 },
+    winLine: [],
+    lastWinner: null,
+  };
+  addSystemMessage(room, `⭕ X-O Dueli boshlandi: ${pX.name} (❌) vs ${pO.name} (⭕)`);
+  broadcastRoom(room);
+  maybeTriggerXOBotMove(room);
+}
+
+function maybeTriggerXOBotMove(room) {
+  const gs = room.gameState;
+  if (!gs || room.activeGame !== 'xo' || gs.phase !== 'playing') return;
+  const current = gs.turn === 'X' ? gs.playerX : gs.playerO;
+  if (!current?.isBot) return;
+
+  scheduleRoomTimer(room, () => {
+    if (room.activeGame !== 'xo' || room.gameState?.phase !== 'playing') return;
+    const b = gs.board;
+    const mySym = gs.turn;
+    const oppSym = mySym === 'X' ? 'O' : 'X';
+    // Smart bot: win if possible, block if needed, else center/random
+    const empties = b.map((v, i) => (v === null ? i : -1)).filter((i) => i >= 0);
+    if (!empties.length) return;
+
+    let move = null;
+    for (const sym of [mySym, oppSym]) {
+      for (const idx of empties) {
+        const copy = [...b];
+        copy[idx] = sym;
+        if (checkXOWinner(copy)?.winner === sym) {
+          move = idx;
+          break;
+        }
+      }
+      if (move !== null) break;
+    }
+    if (move === null && empties.includes(4)) move = 4;
+    if (move === null) move = empties[Math.floor(Math.random() * empties.length)];
+    applyXOMove(room, current.id, move);
+  }, 650);
+}
+
+function applyXOMove(room, playerId, cellIdx) {
+  const gs = room.gameState;
+  if (!gs || room.activeGame !== 'xo' || gs.phase !== 'playing') return;
+  if (cellIdx < 0 || cellIdx > 8 || gs.board[cellIdx] !== null) return;
+  const current = gs.turn === 'X' ? gs.playerX : gs.playerO;
+  if (current.id !== playerId) return;
+
+  gs.board[cellIdx] = gs.turn;
+  const res = checkXOWinner(gs.board);
+  if (res) {
+    gs.winLine = res.line;
+    gs.lastWinner = res.winner;
+    if (res.winner === 'X') {
+      gs.wins.X += 1;
+      const p = room.players.get(gs.playerX.id);
+      if (p) p.score += 100;
+    } else if (res.winner === 'O') {
+      gs.wins.O += 1;
+      const p = room.players.get(gs.playerO.id);
+      if (p) p.score += 100;
+    } else {
+      const px = room.players.get(gs.playerX.id);
+      const po = room.players.get(gs.playerO.id);
+      if (px) px.score += 35;
+      if (po) po.score += 35;
+    }
+    gs.phase = 'round-result';
+    broadcastRoom(room);
+
+    scheduleRoomTimer(room, () => {
+      if (room.activeGame !== 'xo') return;
+      if (gs.round < gs.totalRounds) {
+        gs.round += 1;
+        gs.board = Array(9).fill(null);
+        gs.winLine = [];
+        gs.lastWinner = null;
+        gs.turn = gs.round % 2 === 1 ? 'X' : 'O';
+        gs.phase = 'playing';
+        broadcastRoom(room);
+        maybeTriggerXOBotMove(room);
+      } else {
+        gs.phase = 'finished';
+        broadcastRoom(room);
+      }
+    }, 2200);
+  } else {
+    gs.turn = gs.turn === 'X' ? 'O' : 'X';
+    broadcastRoom(room);
+    maybeTriggerXOBotMove(room);
+  }
+}
+
+// 8. ROCK PAPER SCISSORS (Tosh-Qaychi-Qog'oz — 5 rounds + Finale Podium)
+const RPS_CHOICES = ['rock', 'paper', 'scissors'];
+
+function startRPSGame(room) {
+  clearRoomTimers(room);
+  room.activeGame = 'rps';
+  room.gameState = {
+    round: 1,
+    totalRounds: 5,
+    phase: 'picking', // picking | reveal | finished
+    picks: {}, // playerId -> 'rock' | 'paper' | 'scissors'
+    roundPoints: {},
+    endsAt: Date.now() + 12000,
+  };
+  addSystemMessage(room, '✊ Tosh-Qaychi-Qog\'oz turniri boshlandi! 5 raund!');
+  runRPSRound(room);
+}
+
+function runRPSRound(room) {
+  clearRoomTimers(room);
+  const gs = room.gameState;
+  if (!gs || room.activeGame !== 'rps') return;
+  gs.phase = 'picking';
+  gs.picks = {};
+  gs.roundPoints = {};
+  gs.endsAt = Date.now() + 12000;
+  broadcastRoom(room);
+
+  for (const p of room.players.values()) {
+    if (p.isBot) {
+      scheduleRoomTimer(room, () => {
+        if (room.activeGame !== 'rps' || room.gameState?.phase !== 'picking') return;
+        const pick = RPS_CHOICES[Math.floor(Math.random() * 3)];
+        submitRPSPick(room, p.id, pick);
+      }, 900 + Math.random() * 2000);
+    }
+  }
+
+  scheduleRoomTimer(room, () => {
+    if (room.activeGame === 'rps' && room.gameState?.phase === 'picking') {
+      revealRPSRound(room);
+    }
+  }, 12000);
+}
+
+function submitRPSPick(room, playerId, choice) {
+  const gs = room.gameState;
+  if (!gs || room.activeGame !== 'rps' || gs.phase !== 'picking') return;
+  if (!RPS_CHOICES.includes(choice) || gs.picks[playerId]) return;
+  gs.picks[playerId] = choice;
+
+  if (Object.keys(gs.picks).length >= room.players.size) {
+    clearRoomTimers(room);
+    revealRPSRound(room);
+  } else {
+    broadcastRoom(room);
+  }
+}
+
+function rpsBeats(a, b) {
+  return (a === 'rock' && b === 'scissors') || (a === 'scissors' && b === 'paper') || (a === 'paper' && b === 'rock');
+}
+
+function revealRPSRound(room) {
+  const gs = room.gameState;
+  if (!gs || room.activeGame !== 'rps') return;
+  gs.phase = 'reveal';
+  const entries = Object.entries(gs.picks);
+  const pts = {};
+  for (const [idA, choiceA] of entries) {
+    let gained = 0;
+    for (const [idB, choiceB] of entries) {
+      if (idA === idB) continue;
+      if (rpsBeats(choiceA, choiceB)) gained += 50;
+      else if (choiceA === choiceB) gained += 15;
+    }
+    pts[idA] = gained;
+    const p = room.players.get(idA);
+    if (p) p.score += gained;
+  }
+  gs.roundPoints = pts;
+  broadcastRoom(room);
+
+  scheduleRoomTimer(room, () => {
+    if (room.activeGame !== 'rps') return;
+    if (gs.round < gs.totalRounds) {
+      gs.round += 1;
+      runRPSRound(room);
+    } else {
+      gs.phase = 'finished';
+      broadcastRoom(room);
+    }
+  }, 3000);
+}
+
+// 9. TYPING SPEED RACE (Tez Yozish Poygasi — 4 rounds + Finale Podium)
+function startTypingGame(room) {
+  clearRoomTimers(room);
+  const phrases = pickRandom(TYPING_PHRASES, 4);
+  room.activeGame = 'typing';
+  room.gameState = {
+    phrases,
+    round: 0,
+    phase: 'racing', // racing | round-result | finished
+    roundStartAt: Date.now(),
+    finishers: [], // { playerId, name, avatar, sec, points }
+    endsAt: Date.now() + 25000,
+  };
+  addSystemMessage(room, '⌨️ Tez Yozish Poygasi boshlandi! 4 ta gapni eng tez yozing!');
+  runTypingRound(room);
+}
+
+function runTypingRound(room) {
+  clearRoomTimers(room);
+  const gs = room.gameState;
+  if (!gs || room.activeGame !== 'typing') return;
+  gs.phase = 'racing';
+  gs.finishers = [];
+  gs.roundStartAt = Date.now();
+  gs.endsAt = Date.now() + 25000;
+  broadcastRoom(room);
+
+  for (const p of room.players.values()) {
+    if (p.isBot) {
+      const botMs = 7500 + Math.floor(Math.random() * 8500);
+      scheduleRoomTimer(room, () => {
+        if (room.activeGame !== 'typing' || room.gameState?.phase !== 'racing') return;
+        recordTypingFinish(room, p.id, botMs);
+      }, botMs);
+    }
+  }
+
+  scheduleRoomTimer(room, () => {
+    if (room.activeGame === 'typing' && room.gameState?.phase === 'racing') {
+      endTypingRound(room);
+    }
+  }, 25000);
+}
+
+function recordTypingFinish(room, playerId, explicitMs = null) {
+  const gs = room.gameState;
+  if (!gs || room.activeGame !== 'typing' || gs.phase !== 'racing') return;
+  if (gs.finishers.some((f) => f.playerId === playerId)) return;
+  const p = room.players.get(playerId);
+  if (!p) return;
+
+  const ms = explicitMs !== null ? explicitMs : Math.max(800, Date.now() - gs.roundStartAt);
+  const sec = Number((ms / 1000).toFixed(1));
+  const points = Math.max(40, 120 - gs.finishers.length * 25);
+  p.score += points;
+  gs.finishers.push({ playerId: p.id, name: p.name, avatar: p.avatar, sec, points });
+
+  if (gs.finishers.length >= room.players.size) {
+    clearRoomTimers(room);
+    endTypingRound(room);
+  } else {
+    broadcastRoom(room);
+  }
+}
+
+function endTypingRound(room) {
+  const gs = room.gameState;
+  if (!gs || room.activeGame !== 'typing') return;
+  gs.phase = 'round-result';
+  broadcastRoom(room);
+
+  scheduleRoomTimer(room, () => {
+    if (room.activeGame !== 'typing') return;
+    if (gs.round + 1 < gs.phrases.length) {
+      gs.round += 1;
+      runTypingRound(room);
+    } else {
+      gs.phase = 'finished';
+      broadcastRoom(room);
+    }
+  }, 3000);
+}
+
+// 10. WORD BOMB (Bomba So'z — 3 rounds + Finale Podium)
+function startBombGame(room) {
+  clearRoomTimers(room);
+  room.activeGame = 'bomb';
+  room.gameState = {
+    round: 1,
+    totalRounds: 3,
+    phase: 'playing', // playing | boom | finished
+    holderId: null,
+    holderName: '',
+    holderAvatar: '',
+    prefix: 'SA',
+    hint: '',
+    usedWords: [],
+    passCount: 0,
+    explodedPlayerName: '',
+    fuseEndsAt: Date.now() + 14000,
+  };
+  addSystemMessage(room, '💣 Bomba So\'z boshlandi! Bomba portlamasidan mos so\'z yozing!');
+  runBombRound(room);
+}
+
+function runBombRound(room) {
+  clearRoomTimers(room);
+  const gs = room.gameState;
+  const players = Array.from(room.players.values());
+  if (!gs || !players.length) return;
+  const startPlayer = players[Math.floor(Math.random() * players.length)];
+  const pref = pickRandom(BOMB_PREFIXES, 1)[0];
+
+  gs.phase = 'playing';
+  gs.holderId = startPlayer.id;
+  gs.holderName = startPlayer.name;
+  gs.holderAvatar = startPlayer.avatar;
+  gs.prefix = pref.prefix;
+  gs.hint = pref.hint;
+  gs.usedWords = [];
+  gs.passCount = 0;
+  gs.explodedPlayerName = '';
+  const fuseMs = 13000 + Math.floor(Math.random() * 8000);
+  gs.fuseEndsAt = Date.now() + fuseMs;
+  broadcastRoom(room);
+
+  scheduleBombExplosion(room, fuseMs);
+  maybeTriggerBombBot(room);
+}
+
+function scheduleBombExplosion(room, fuseMs) {
+  clearRoomTimers(room);
+  scheduleRoomTimer(room, () => {
+    const gs = room.gameState;
+    if (!gs || room.activeGame !== 'bomb' || gs.phase !== 'playing') return;
+    gs.phase = 'boom';
+    gs.explodedPlayerName = gs.holderName;
+    // Everyone EXCEPT the person holding the exploded bomb gets +60 pts!
+    for (const p of room.players.values()) {
+      if (p.id !== gs.holderId) p.score += 60;
+    }
+    addSystemMessage(room, `💥 BOOM! Bomba ${gs.holderName} qo'lida portladi!`);
+    broadcastRoom(room);
+
+    scheduleRoomTimer(room, () => {
+      if (room.activeGame !== 'bomb') return;
+      if (gs.round < gs.totalRounds) {
+        gs.round += 1;
+        runBombRound(room);
+      } else {
+        gs.phase = 'finished';
+        broadcastRoom(room);
+      }
+    }, 3200);
+  }, fuseMs);
+}
+
+const BOT_BOMB_WORDS = {
+  SA: ['Salom', 'Samolyot', 'Samarqand', 'Sariq', 'Sabzi'],
+  TO: ['Toshkent', 'Topishmoq', 'Tovuq', 'Tol', 'Tomchi'],
+  MA: ['Maktab', 'Mashina', 'Manti', 'Mavzu', 'Maymun'],
+  QO: ['Qor', 'Qorbobo', 'Qovun', 'Qog\'oz', 'Qoshiq'],
+  BA: ['Bahor', 'Baliq', 'Bayroq', 'Banan', 'Baxt'],
+  CH: ['Choy', 'Choynak', 'Chiroq', 'Chana', 'Chiroyli'],
+  BO: ['Bozor', 'Bola', 'Bog\'cha', 'Bodring', 'Bosh'],
+  DA: ['Daryo', 'Daftar', 'Davra', 'Daraxt', 'Dars'],
+  KU: ['Kuz', 'Kulgi', 'Kuchuk', 'Kun', 'Kitob'],
+  OL: ['Olma', 'Oltin', 'Olov', 'Olim', 'Olcha'],
+};
+
+function maybeTriggerBombBot(room) {
+  const gs = room.gameState;
+  if (!gs || room.activeGame !== 'bomb' || gs.phase !== 'playing') return;
+  const holder = room.players.get(gs.holderId);
+  if (!holder?.isBot) return;
+
+  const delay = 1800 + Math.floor(Math.random() * 2600);
+  const t = setTimeout(() => {
+    if (room.activeGame !== 'bomb' || room.gameState?.phase !== 'playing' || room.gameState?.holderId !== holder.id) return;
+    const pool = (BOT_BOMB_WORDS[gs.prefix] || ['Salom']).filter((w) => !gs.usedWords.includes(w.toLowerCase()));
+    if (pool.length) {
+      submitBombWord(room, holder.id, pool[0]);
+    }
+  }, delay);
+  room.timers.push(t);
+}
+
+function submitBombWord(room, playerId, rawWord) {
+  const gs = room.gameState;
+  if (!gs || room.activeGame !== 'bomb' || gs.phase !== 'playing') return { ok: false, error: 'O\'yin faol emas' };
+  if (gs.holderId !== playerId) return { ok: false, error: 'Bomba sizda emas!' };
+
+  const clean = String(rawWord || '').trim().toLowerCase().replace(/[^a-z'\u02bb\u2019]/gi, '');
+  if (clean.length < 3) return { ok: false, error: 'Kamida 3 harfli so\'z yozing!' };
+  if (!clean.startsWith(gs.prefix.toLowerCase())) {
+    return { ok: false, error: `So'z "${gs.prefix}" bilan boshlanishi kerak!` };
+  }
+  if (gs.usedWords.includes(clean)) {
+    return { ok: false, error: 'Bu so\'z ishlatilgan! Boshqa so\'z yozing!' };
+  }
+
+  gs.usedWords.push(clean);
+  gs.passCount += 1;
+  const p = room.players.get(playerId);
+  if (p) p.score += 40;
+
+  // Pass bomb to next player + new prefix!
+  const players = Array.from(room.players.values());
+  const curIdx = players.findIndex((x) => x.id === playerId);
+  const nextPlayer = players[(curIdx + 1) % players.length];
+  const nextPref = pickRandom(BOMB_PREFIXES, 1)[0];
+
+  gs.holderId = nextPlayer.id;
+  gs.holderName = nextPlayer.name;
+  gs.holderAvatar = nextPlayer.avatar;
+  gs.prefix = nextPref.prefix;
+  gs.hint = nextPref.hint;
+  addSystemMessage(room, `💣 ${p?.name}: "${rawWord.trim()}" (+40 ball) → Bomba ${nextPlayer.name}ga o'tdi!`);
+  io.to(room.code).emit('room:sfx', { type: 'correct' });
+  broadcastRoom(room);
+  maybeTriggerBombBot(room);
+  return { ok: true };
 }
 
 // ========================
@@ -1189,11 +1678,39 @@ io.on('connection', (socket) => {
       name: player.name,
       avatar: player.avatar,
       text: clean,
+      edited: false,
       ts: Date.now(),
     };
     room.messages.push(msg);
     if (room.messages.length > 60) room.messages.shift();
     io.to(room.code).emit('room:chat-message', msg);
+  });
+
+  socket.on('room:chat-edit', ({ messageId, text }) => {
+    if (!currentRoomCode) return;
+    const room = rooms.get(currentRoomCode);
+    if (!room) return;
+    const clean = String(text || '').trim().slice(0, 200);
+    if (!clean) return;
+    const msg = room.messages.find((m) => m.id === messageId && m.playerId === socket.id);
+    if (!msg) return;
+    msg.text = clean;
+    msg.edited = true;
+    msg.editedAt = Date.now();
+    io.to(room.code).emit('room:chat-edited', msg);
+  });
+
+  socket.on('room:typing', ({ isTyping }) => {
+    if (!currentRoomCode) return;
+    const room = rooms.get(currentRoomCode);
+    if (!room) return;
+    const player = room.players.get(socket.id);
+    if (!player) return;
+    socket.to(room.code).emit('room:typing', {
+      playerId: player.id,
+      name: player.name,
+      isTyping: Boolean(isTyping),
+    });
   });
 
   socket.on('room:reaction', ({ emoji }) => {
@@ -1263,13 +1780,21 @@ io.on('connection', (socket) => {
     } else if (game === 'trivia') {
       startTriviaGame(room);
     } else if (game === 'draw') {
-      startDrawGame(room, socket.id);
+      startDrawGame(room, socket.id, 1);
     } else if (game === 'spy') {
       startSpyGame(room);
     } else if (game === 'reflex') {
       startReflexGame(room);
     } else if (game === 'truth-dare') {
       startTruthDare(room);
+    } else if (game === 'xo') {
+      startXOGame(room);
+    } else if (game === 'rps') {
+      startRPSGame(room);
+    } else if (game === 'typing') {
+      startTypingGame(room);
+    } else if (game === 'bomb') {
+      startBombGame(room);
     }
   });
 
@@ -1318,10 +1843,16 @@ io.on('connection', (socket) => {
   socket.on('draw:next-round', () => {
     const room = rooms.get(currentRoomCode);
     if (!room || room.activeGame !== 'draw') return;
+    const gs = room.gameState;
+    if ((gs.round || 1) >= (gs.totalRounds || 3)) {
+      gs.phase = 'finished';
+      broadcastRoom(room);
+      return;
+    }
     const realPlayers = Array.from(room.players.values()).filter((p) => !p.isBot);
-    const curIdx = realPlayers.findIndex((p) => p.id === room.gameState?.drawerId);
+    const curIdx = realPlayers.findIndex((p) => p.id === gs?.drawerId);
     const nextDrawer = realPlayers[(curIdx + 1) % realPlayers.length];
-    startDrawGame(room, nextDrawer?.id);
+    startDrawGame(room, nextDrawer?.id, (gs.round || 1) + 1);
   });
 
   // --- SPY EVENTS ---
@@ -1376,7 +1907,7 @@ io.on('connection', (socket) => {
   // --- TRUTH OR DARE EVENTS ---
   socket.on('truth-dare:spin', ({ mode }) => {
     const room = rooms.get(currentRoomCode);
-    if (!room || room.activeGame !== 'truth-dare') return;
+    if (!room || room.activeGame !== 'truth-dare' || room.gameState?.phase === 'finished') return;
     const players = Array.from(room.players.values());
     if (!players.length) return;
     const chosen = players[Math.floor(Math.random() * players.length)];
@@ -1389,19 +1920,66 @@ io.on('connection', (socket) => {
 
     scheduleRoomTimer(room, () => {
       if (room.activeGame !== 'truth-dare') return;
+      const nextCount = (room.gameState.spinCount || 0) + 1;
+      const totalSpins = room.gameState.totalSpins || 5;
+      const playerObj = room.players.get(chosen.id);
+      if (playerObj) playerObj.score += 30;
       room.gameState = {
+        phase: 'playing',
         spinning: false,
         selectedPlayerId: chosen.id,
         selectedPlayerName: chosen.name,
         selectedPlayerAvatar: chosen.avatar,
         mode: chosenMode,
         prompt,
-        spinCount: (room.gameState.spinCount || 0) + 1,
+        spinCount: nextCount,
+        totalSpins,
       };
-      const playerObj = room.players.get(chosen.id);
-      if (playerObj) playerObj.score += 25;
       broadcastRoom(room);
     }, 1500);
+  });
+
+  socket.on('truth-dare:finish', () => {
+    const room = rooms.get(currentRoomCode);
+    if (!room || room.activeGame !== 'truth-dare') return;
+    room.gameState.phase = 'finished';
+    broadcastRoom(room);
+  });
+
+  socket.on('spy:finish', () => {
+    const room = rooms.get(currentRoomCode);
+    if (!room || room.activeGame !== 'spy') return;
+    room.gameState.phase = 'finished';
+    broadcastRoom(room);
+  });
+
+  // --- X-O DUEL EVENTS ---
+  socket.on('xo:move', ({ cellIndex }) => {
+    const room = rooms.get(currentRoomCode);
+    if (!room) return;
+    applyXOMove(room, socket.id, cellIndex);
+  });
+
+  // --- RPS EVENTS ---
+  socket.on('rps:pick', ({ choice }) => {
+    const room = rooms.get(currentRoomCode);
+    if (!room) return;
+    submitRPSPick(room, socket.id, choice);
+  });
+
+  // --- TYPING RACE EVENTS ---
+  socket.on('typing:done', () => {
+    const room = rooms.get(currentRoomCode);
+    if (!room) return;
+    recordTypingFinish(room, socket.id);
+  });
+
+  // --- WORD BOMB EVENTS ---
+  socket.on('bomb:submit', ({ word }, ack) => {
+    const room = rooms.get(currentRoomCode);
+    if (!room) return;
+    const res = submitBombWord(room, socket.id, word);
+    if (typeof ack === 'function') ack(res);
   });
 
   // --- WEBRTC VIDEO CALL SIGNALING ---
